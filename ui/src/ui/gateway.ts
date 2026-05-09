@@ -15,6 +15,7 @@ import {
   isRetryableGatewayStartupUnavailableError,
   resolveGatewayStartupRetryAfterMs,
 } from "../../../src/gateway/protocol/startup-unavailable.js";
+import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import { clearDeviceAuthToken, loadDeviceAuthToken, storeDeviceAuthToken } from "./device-auth.ts";
 import { loadOrCreateDeviceIdentity, signDevicePayload } from "./device-identity.ts";
 import { generateUUID } from "./uuid.ts";
@@ -307,6 +308,33 @@ export function shouldRetryWithDeviceToken(params: DeviceTokenRetryDecision): bo
   );
 }
 
+function hasGrantedControlUiScopes(hello: GatewayHelloOk, plan: ConnectPlan): boolean {
+  return roleScopesAllow({
+    role: hello.auth?.role ?? plan.role,
+    requestedScopes: plan.scopes,
+    allowedScopes: Array.isArray(hello.auth?.scopes) ? hello.auth.scopes : [],
+  });
+}
+
+function buildMissingControlUiScopeError(
+  hello: GatewayHelloOk,
+  plan: ConnectPlan,
+): GatewayErrorInfo {
+  return {
+    code: "INVALID_REQUEST",
+    message: "Control UI connection is missing required operator scopes",
+    details: {
+      code: ConnectErrorDetailCodes.PAIRING_REQUIRED,
+      reason: "scope-upgrade",
+      remediationHint:
+        "Review and approve the Control UI scope request, or reset local browser auth and reconnect.",
+      requestedRole: plan.role,
+      requestedScopes: plan.scopes,
+      approvedScopes: Array.isArray(hello.auth?.scopes) ? hello.auth.scopes : [],
+    },
+  };
+}
+
 export class GatewayBrowserClient {
   private ws: WebSocket | null = null;
   private pending = new Map<string, Pending>();
@@ -522,6 +550,14 @@ export class GatewayBrowserClient {
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
     this.pendingStartupReconnectDelayMs = null;
+    if (!hasGrantedControlUiScopes(hello, plan)) {
+      this.pendingConnectError = buildMissingControlUiScopeError(hello, plan);
+      if (plan.deviceIdentity) {
+        clearDeviceAuthToken({ deviceId: plan.deviceIdentity.deviceId, role: plan.role });
+      }
+      ws.close(CONNECT_FAILED_CLOSE_CODE, "missing required operator scopes");
+      return;
+    }
     if (hello?.auth?.deviceToken && plan.deviceIdentity) {
       storeDeviceAuthToken({
         deviceId: plan.deviceIdentity.deviceId,

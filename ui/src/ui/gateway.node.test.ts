@@ -252,7 +252,7 @@ describe("GatewayBrowserClient", () => {
       payload: {
         type: "hello-ok",
         protocol: 4,
-        auth: { role: "operator", scopes: [] },
+        auth: { role: "operator", scopes: [...CONTROL_UI_OPERATOR_SCOPES] },
       },
     });
     onRequestTiming.mockClear();
@@ -295,7 +295,7 @@ describe("GatewayBrowserClient", () => {
       payload: {
         type: "hello-ok",
         protocol: 4,
-        auth: { role: "operator", scopes: [] },
+        auth: { role: "operator", scopes: [...CONTROL_UI_OPERATOR_SCOPES] },
       },
     });
     onRequestTiming.mockClear();
@@ -326,6 +326,55 @@ describe("GatewayBrowserClient", () => {
         durationMs: expect.any(Number),
       }),
     );
+  });
+
+  it("fails closed when hello-ok grants fewer scopes than Control UI requested", async () => {
+    vi.useFakeTimers();
+    const onHello = vi.fn();
+    const onClose = vi.fn();
+    const client = new GatewayBrowserClient({
+      url: "ws://127.0.0.1:18789",
+      token: "shared-auth-token",
+      onHello,
+      onClose,
+    });
+
+    const { ws, connectFrame } = await startConnect(client);
+    ws.emitMessage({
+      type: "res",
+      id: connectFrame.id,
+      ok: true,
+      payload: {
+        type: "hello-ok",
+        protocol: 4,
+        auth: { role: "operator", scopes: [] },
+      },
+    });
+
+    await expectSocketClosed(ws);
+    ws.emitClose(4008, "missing required operator scopes");
+
+    expect(onHello).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 4008,
+        reason: "missing required operator scopes",
+        error: expect.objectContaining({
+          message: "Control UI connection is missing required operator scopes",
+          details: expect.objectContaining({
+            code: "PAIRING_REQUIRED",
+            reason: "scope-upgrade",
+            requestedScopes: [...CONTROL_UI_OPERATOR_SCOPES],
+            approvedScopes: [],
+          }),
+        }),
+      }),
+    );
+    expect(loadDeviceAuthToken({ deviceId: "device-1", role: "operator" })).toBeNull();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wsInstances).toHaveLength(1);
+
+    vi.useRealTimers();
   });
 
   it("prefers explicit shared auth over cached device tokens", async () => {
